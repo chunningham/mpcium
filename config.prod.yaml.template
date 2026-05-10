@@ -17,7 +17,12 @@ mpc_threshold: 1
 environment: production # Set to production for production environment
 backup_enabled: true
 event_initiator_pubkey: ""
-event_initiator_algorithm: ed25519 # ed25519 or p256
+event_initiator_algorithm: ed25519 # ed25519, p256, or webauthn-p256
+# Required only when event_initiator_algorithm is webauthn-p256.
+# event_initiator_credential_id: ""
+# event_initiator_rp_id: "auth.example.com"
+# event_initiator_origin: "https://auth.example.com"
+# event_initiator_require_uv: true
 
 # Chain Code for HD Wallet Child Key Derivation (REQUIRED)
 # This is used for hierarchical deterministic (HD) wallet functionality to derive child keys.

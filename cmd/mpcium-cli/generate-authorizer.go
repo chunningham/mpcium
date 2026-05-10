@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -16,6 +19,7 @@ import (
 	"github.com/fystack/mpcium/pkg/common/pathutil"
 	"github.com/fystack/mpcium/pkg/encryption"
 	"github.com/fystack/mpcium/pkg/types"
+	"github.com/fystack/mpcium/pkg/webauthn"
 	"github.com/urfave/cli/v3"
 )
 
@@ -62,14 +66,23 @@ func generateAuthorizerIdentity(ctx context.Context, c *cli.Command) error {
 	}
 
 	if !slices.Contains(
-		[]string{string(types.EventInitiatorKeyTypeEd25519), string(types.EventInitiatorKeyTypeP256)},
+		[]string{
+			string(types.EventInitiatorKeyTypeEd25519),
+			string(types.EventInitiatorKeyTypeP256),
+			string(types.EventInitiatorKeyTypeWebAuthnP256),
+		},
 		algorithm,
 	) {
-		return fmt.Errorf("invalid algorithm: %s. Must be %s or %s",
+		return fmt.Errorf("invalid algorithm: %s. Must be %s, %s, or %s",
 			algorithm,
 			types.EventInitiatorKeyTypeEd25519,
 			types.EventInitiatorKeyTypeP256,
+			types.EventInitiatorKeyTypeWebAuthnP256,
 		)
+	}
+
+	if algorithm == string(types.EventInitiatorKeyTypeWebAuthnP256) {
+		return generateWebAuthnAuthorizerConfig(c, name)
 	}
 
 	// Create output directory if it doesn't exist
@@ -209,5 +222,81 @@ func generateAuthorizerIdentity(ctx context.Context, c *cli.Command) error {
 	fmt.Println("✅ Successfully generated authorizer identity:")
 	fmt.Println("- Private Key:", keyPath)
 	fmt.Println("- Identity JSON:", identityPath)
+	return nil
+}
+
+func generateWebAuthnAuthorizerConfig(c *cli.Command, name string) error {
+	rpID := c.String("rp-id")
+	if rpID == "" {
+		return fmt.Errorf("--rp-id is required for --algorithm webauthn-p256")
+	}
+	origin := c.String("origin")
+	requireUV := c.Bool("require-user-verification")
+	requireAttestation := c.Bool("require-attestation")
+	trustAnchor := c.String("trust-anchor")
+	if requireAttestation && trustAnchor == "" {
+		return fmt.Errorf("--trust-anchor is required when --require-attestation is true")
+	}
+
+	userID := make([]byte, 32)
+	if _, err := rand.Read(userID); err != nil {
+		return fmt.Errorf("failed to generate WebAuthn user ID: %w", err)
+	}
+	userIDText := base64.RawURLEncoding.EncodeToString(userID)
+
+	fmt.Fprintln(os.Stderr, "WebAuthn registration parameters:")
+	fmt.Fprintf(os.Stderr, "- rp.id: %s\n", rpID)
+	fmt.Fprintf(os.Stderr, "- user.id: %s\n", userIDText)
+	fmt.Fprintf(os.Stderr, "- user.name: %s\n", name)
+	fmt.Fprintln(os.Stderr, "- pubKeyCredParams: [{\"type\":\"public-key\",\"alg\":-7}]")
+	if requireAttestation {
+		fmt.Fprintln(os.Stderr, "- attestation: direct")
+	} else {
+		fmt.Fprintln(os.Stderr, "- attestation: none or direct")
+	}
+	fmt.Fprintln(os.Stderr)
+	fmt.Fprintln(os.Stderr, "Paste the registration page JSON, then press Ctrl-D:")
+
+	input, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		return fmt.Errorf("failed to read registration JSON: %w", err)
+	}
+	if len(input) == 0 {
+		return fmt.Errorf("registration JSON is empty")
+	}
+
+	credential, err := webauthn.ParseRegistrationJSON(input, webauthn.RegistrationOptions{
+		ExpectedRPID:       rpID,
+		ExpectedOrigin:     origin,
+		RequireAttestation: requireAttestation,
+		TrustAnchorFile:    trustAnchor,
+	})
+	if err != nil {
+		return fmt.Errorf("invalid WebAuthn registration JSON: %w", err)
+	}
+	if requireUV && !credential.UserVerified {
+		return fmt.Errorf("registration did not set the WebAuthn user-verification flag")
+	}
+
+	if requireAttestation {
+		fmt.Fprintf(os.Stderr, "Attestation verified with format %q.\n", credential.AttestationFormat)
+	} else {
+		fmt.Fprintf(os.Stderr, "Registration parsed with attestation format %q; attestation was not verified.\n", credential.AttestationFormat)
+	}
+
+	fmt.Printf(`authorization:
+  enabled: true
+  required_authorizers:
+    - %s
+  authorizer_public_keys:
+    %s:
+      algorithm: "webauthn-p256"
+      public_key: "%s"
+      credential_id: "%s"
+      rp_id: "%s"
+      origin: "%s"
+      require_user_verification: %t
+`, name, name, credential.PublicKeyHex, credential.CredentialID, credential.RPID, credential.Origin, requireUV)
+
 	return nil
 }

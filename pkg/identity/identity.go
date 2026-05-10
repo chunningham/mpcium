@@ -435,8 +435,8 @@ func validateWebAuthnConfig(label, credentialID, rpID, origin string) error {
 	if parsed.Scheme == "" || parsed.Host == "" {
 		return fmt.Errorf("%s origin must include scheme and host", label)
 	}
-	if parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return fmt.Errorf("%s origin must not include path, query, or fragment", label)
+	if parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return fmt.Errorf("%s origin must not include user info, path, query, or fragment", label)
 	}
 	if parsed.Scheme != "https" && !(parsed.Scheme == "http" && isLocalhost(parsed.Hostname())) {
 		return fmt.Errorf("%s origin must use https except for localhost development", label)

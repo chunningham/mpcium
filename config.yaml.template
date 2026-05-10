@@ -6,8 +6,13 @@ consul:
 mpc_threshold: 2
 environment: development
 badger_password: "F))ysJp?E]ol&I;^"
-event_initiator_algorithm: "ed25519"  # or "ed25519", default: ed25519
+event_initiator_algorithm: "ed25519"  # ed25519, p256, or webauthn-p256; default: ed25519
 event_initiator_pubkey: "event_initiator_pubkey"
+# Required only when event_initiator_algorithm is webauthn-p256.
+# event_initiator_credential_id: "AQIDBAUG"
+# event_initiator_rp_id: "auth.example.com"
+# event_initiator_origin: "https://auth.example.com"
+# event_initiator_require_uv: true
 
 # Chain Code for HD Wallet Child Key Derivation (REQUIRED)
 # This is used for hierarchical deterministic (HD) wallet functionality to derive child keys.
@@ -41,3 +46,10 @@ healthcheck:
 #    authorizer2:
 #      public_key: "33d5b5b3973c9bd46d782bc5488ea1840188234b0cbed66153b691caafe85385"
 #      algorithm: "ed25519"
+#    webauthn_authorizer:
+#      algorithm: "webauthn-p256"
+#      public_key: "04abc123..."          # uncompressed P-256 point, hex
+#      credential_id: "AQIDBAUG"          # base64url
+#      rp_id: "auth.example.com"
+#      origin: "https://auth.example.com"
+#      require_user_verification: true

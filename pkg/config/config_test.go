@@ -175,3 +175,59 @@ func TestValidateEnvironment(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateWebAuthnCredentialFields(t *testing.T) {
+	tests := []struct {
+		name         string
+		credentialID string
+		rpID         string
+		origin       string
+		wantErr      string
+	}{
+		{
+			name:         "valid",
+			credentialID: "AQIDBA",
+			rpID:         "auth.example.com",
+			origin:       "https://auth.example.com",
+		},
+		{
+			name:         "bad credential ID",
+			credentialID: "not+url",
+			rpID:         "auth.example.com",
+			origin:       "https://auth.example.com",
+			wantErr:      "base64url",
+		},
+		{
+			name:         "rp id is URL",
+			credentialID: "AQIDBA",
+			rpID:         "https://auth.example.com",
+			origin:       "https://auth.example.com",
+			wantErr:      "domain name",
+		},
+		{
+			name:         "origin trailing slash",
+			credentialID: "AQIDBA",
+			rpID:         "auth.example.com",
+			origin:       "https://auth.example.com/",
+			wantErr:      "trailing slash",
+		},
+		{
+			name:         "localhost http",
+			credentialID: "AQIDBA",
+			rpID:         "localhost",
+			origin:       "http://localhost:8080",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateWebAuthnCredentialFields("test", tt.credentialID, tt.rpID, tt.origin)
+			if tt.wantErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+			assert.Error(t, err)
+			assert.Contains(t, err.Error(), tt.wantErr)
+		})
+	}
+}
