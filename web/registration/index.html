@@ -407,6 +407,7 @@
           client_data_json: base64url(clientDataJSON)
         };
 
+        localStorage.setItem("mpcium.webauthn.credentialId", output.credential_id);
         renderResult(output);
       } catch (error) {
         statusEl.textContent = error.message || String(error);

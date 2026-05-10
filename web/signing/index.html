@@ -1,0 +1,630 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MPCium WebAuthn Signing</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f5f7fa;
+      --panel: #ffffff;
+      --ink: #18202b;
+      --muted: #627084;
+      --line: #d8dee8;
+      --accent: #155e75;
+      --accent-strong: #0e4758;
+      --ok: #166534;
+      --warn: #92400e;
+      --warn-bg: #fffbeb;
+      --code: #111827;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--ink);
+      font: 15px/1.45 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      letter-spacing: 0;
+    }
+
+    main {
+      width: min(1220px, calc(100vw - 32px));
+      margin: 0 auto;
+      padding: 28px 0 36px;
+    }
+
+    header {
+      display: flex;
+      justify-content: space-between;
+      gap: 18px;
+      align-items: center;
+      padding-bottom: 18px;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .mark {
+      width: 42px;
+      height: 42px;
+      border-radius: 8px;
+      background: var(--accent);
+      display: grid;
+      place-items: center;
+      flex: 0 0 auto;
+    }
+
+    .mark svg {
+      width: 25px;
+      height: 25px;
+      stroke: white;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 24px;
+      font-weight: 700;
+    }
+
+    .subtle {
+      margin: 2px 0 0;
+      color: var(--muted);
+    }
+
+    .status {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 8px 10px;
+      background: var(--panel);
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    .status.ready {
+      color: var(--ok);
+      border-color: #bbf7d0;
+    }
+
+    .status.blocked {
+      color: var(--warn);
+      border-color: #fde68a;
+      background: var(--warn-bg);
+    }
+
+    .layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(360px, 0.75fr);
+      gap: 18px;
+      margin-top: 20px;
+      align-items: start;
+    }
+
+    section {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 18px;
+    }
+
+    h2 {
+      margin: 0 0 14px;
+      font-size: 16px;
+      font-weight: 700;
+    }
+
+    label {
+      display: block;
+      color: var(--muted);
+      font-weight: 700;
+      margin: 14px 0 6px;
+    }
+
+    input,
+    select,
+    textarea {
+      width: 100%;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 10px 11px;
+      font: inherit;
+      color: var(--ink);
+      background: white;
+    }
+
+    textarea {
+      min-height: 240px;
+      resize: vertical;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      color: var(--code);
+    }
+
+    input:focus,
+    select:focus,
+    textarea:focus {
+      outline: 2px solid #a5d8e8;
+      outline-offset: 1px;
+      border-color: var(--accent);
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .summary {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+
+    .summary div {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 10px;
+      min-width: 0;
+    }
+
+    .summary span {
+      display: block;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 700;
+      margin-bottom: 4px;
+    }
+
+    code,
+    .summary code {
+      overflow-wrap: anywhere;
+      word-break: break-word;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color: var(--code);
+    }
+
+    .button-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 16px;
+    }
+
+    button {
+      border: 1px solid var(--accent);
+      background: var(--accent);
+      color: white;
+      border-radius: 6px;
+      padding: 10px 13px;
+      font: inherit;
+      font-weight: 700;
+      min-height: 42px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    button.secondary {
+      background: white;
+      color: var(--accent-strong);
+    }
+
+    button:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    button svg {
+      width: 18px;
+      height: 18px;
+      stroke: currentColor;
+    }
+
+    .empty {
+      color: var(--muted);
+    }
+
+    .notice {
+      border: 1px solid #bfdbfe;
+      background: #eff6ff;
+      color: #1e3a8a;
+      border-radius: 8px;
+      padding: 12px;
+      margin-top: 16px;
+    }
+
+    @media (max-width: 880px) {
+      main {
+        width: min(100vw - 22px, 760px);
+        padding-top: 18px;
+      }
+
+      header {
+        align-items: flex-start;
+        flex-direction: column;
+      }
+
+      .layout {
+        display: block;
+      }
+
+      section + section {
+        margin-top: 14px;
+      }
+
+      .grid,
+      .summary {
+        grid-template-columns: 1fr;
+      }
+
+      .status {
+        white-space: normal;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="brand">
+        <div class="mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 12h16" />
+            <path d="M12 4v16" />
+            <path d="m8 8 8 8" />
+            <path d="m16 8-8 8" />
+          </svg>
+        </div>
+        <div>
+          <h1>MPCium WebAuthn Signing</h1>
+          <p class="subtle">Sign MPCium event bytes with a registered WebAuthn credential.</p>
+        </div>
+      </div>
+      <div id="secure-status" class="status">Checking browser context</div>
+    </header>
+
+    <div class="layout">
+      <section>
+        <h2>Event</h2>
+        <div class="grid">
+          <div>
+            <label for="role">Signature role</label>
+            <select id="role">
+              <option value="initiator">Initiator</option>
+              <option value="authorizer">Authorizer</option>
+            </select>
+          </div>
+          <div>
+            <label for="credential-id">Credential ID</label>
+            <input id="credential-id" autocomplete="off" spellcheck="false">
+          </div>
+        </div>
+
+        <label for="event-json">Event JSON</label>
+        <textarea id="event-json" spellcheck="false" placeholder='{"wallet_id":"wallet-1"}'></textarea>
+
+        <div class="button-row">
+          <button id="inspect" class="secondary" type="button" title="Inspect event">
+            <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="7" />
+              <path d="m21 21-4.3-4.3" />
+            </svg>
+            <span>Inspect</span>
+          </button>
+          <button id="sign" type="button" title="Sign event">
+            <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3v18" />
+              <path d="M7 8h10" />
+              <path d="M7 16h10" />
+            </svg>
+            <span id="sign-label">Sign</span>
+          </button>
+        </div>
+
+        <div class="notice">
+          Confirm the wallet, operation, and hash before approving the
+          authenticator prompt.
+        </div>
+      </section>
+
+      <section>
+        <h2>Signature</h2>
+        <div class="summary">
+          <div><span>Operation</span><code id="summary-operation" class="empty">Pending</code></div>
+          <div><span>Wallet</span><code id="summary-wallet" class="empty">Pending</code></div>
+          <div><span>Message hash</span><code id="summary-hash" class="empty">Pending</code></div>
+          <div><span>Role</span><code id="summary-role">initiator</code></div>
+        </div>
+
+        <label for="signature-output">Envelope JSON</label>
+        <textarea id="signature-output" readonly spellcheck="false"></textarea>
+
+        <label for="post-url">POST endpoint</label>
+        <input id="post-url" autocomplete="off" spellcheck="false" placeholder="https://operator.example.com/webauthn-signature">
+
+        <div class="button-row">
+          <button id="copy" class="secondary" type="button" disabled title="Copy signature">
+            <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="9" y="9" width="10" height="10" rx="2" />
+              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+            </svg>
+            <span id="copy-label">Copy</span>
+          </button>
+          <button id="post" class="secondary" type="button" disabled title="Post signature">
+            <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M22 2 11 13" />
+              <path d="m22 2-7 20-4-9-9-4Z" />
+            </svg>
+            <span id="post-label">POST</span>
+          </button>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const encoder = new TextEncoder();
+    const statusEl = $("secure-status");
+    const roleInput = $("role");
+    const credentialInput = $("credential-id");
+    const eventInput = $("event-json");
+    const signatureOutput = $("signature-output");
+    const signButton = $("sign");
+    const copyButton = $("copy");
+    const postButton = $("post");
+    let currentMessage = null;
+    let currentOutput = null;
+
+    credentialInput.value = localStorage.getItem("mpcium.webauthn.credentialId") || "";
+
+    const params = new URLSearchParams(location.search);
+    if (params.has("credential_id")) credentialInput.value = params.get("credential_id");
+    if (params.has("event")) eventInput.value = params.get("event");
+    if (params.has("role")) roleInput.value = params.get("role");
+
+    const secure = window.isSecureContext || location.hostname === "localhost";
+    statusEl.textContent = secure ? "Secure context ready" : "HTTPS required";
+    statusEl.className = `status ${secure ? "ready" : "blocked"}`;
+    signButton.disabled = !secure || !window.PublicKeyCredential;
+
+    $("inspect").addEventListener("click", () => inspectEvent().catch(showError));
+    roleInput.addEventListener("change", () => inspectEvent().catch(() => {}));
+    eventInput.addEventListener("input", () => {
+      currentMessage = null;
+      currentOutput = null;
+      copyButton.disabled = true;
+      postButton.disabled = true;
+    });
+
+    signButton.addEventListener("click", async () => {
+      try {
+        setBusy(true);
+        const message = currentMessage || await inspectEvent();
+        const credentialID = credentialInput.value.trim();
+        if (!credentialID) throw new Error("Credential ID is required");
+        localStorage.setItem("mpcium.webauthn.credentialId", credentialID);
+
+        const assertion = await navigator.credentials.get({
+          publicKey: {
+            challenge: message.bytes,
+            allowCredentials: [{ id: base64urlDecode(credentialID), type: "public-key" }],
+            userVerification: "required",
+            timeout: 60000
+          }
+        });
+
+        const authData = new Uint8Array(assertion.response.authenticatorData);
+        const clientDataJSON = new Uint8Array(assertion.response.clientDataJSON);
+        const signature = new Uint8Array(assertion.response.signature);
+        const envelope = encodeEnvelope(authData, clientDataJSON, signature);
+        currentOutput = {
+          role: message.role,
+          operation: message.operation,
+          wallet_id: message.walletID,
+          message_sha256: message.hash,
+          envelope_base64: base64(envelope),
+          signature_field: base64(envelope)
+        };
+        signatureOutput.value = JSON.stringify(currentOutput, null, 2);
+        copyButton.disabled = false;
+        postButton.disabled = false;
+        statusEl.textContent = "Signature ready";
+        statusEl.className = "status ready";
+      } catch (error) {
+        showError(error);
+      } finally {
+        setBusy(false);
+      }
+    });
+
+    copyButton.addEventListener("click", async () => {
+      await navigator.clipboard.writeText(signatureOutput.value);
+      $("copy-label").textContent = "Copied";
+      setTimeout(() => { $("copy-label").textContent = "Copy"; }, 1100);
+    });
+
+    postButton.addEventListener("click", async () => {
+      try {
+        const endpoint = $("post-url").value.trim();
+        if (!endpoint) throw new Error("POST endpoint is required");
+        if (!currentOutput) throw new Error("No signature to post");
+        const response = await fetch(endpoint, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(currentOutput)
+        });
+        if (!response.ok) throw new Error(`POST failed with ${response.status}`);
+        $("post-label").textContent = "Posted";
+        setTimeout(() => { $("post-label").textContent = "POST"; }, 1200);
+      } catch (error) {
+        showError(error);
+      }
+    });
+
+    async function inspectEvent() {
+      const event = JSON.parse(eventInput.value);
+      const role = roleInput.value;
+      const initiator = initiatorMessage(event);
+      const bytes = role === "authorizer" ? authorizerBytes(event, initiator) : initiator.bytes;
+      const hash = await sha256Hex(bytes);
+      const message = {
+        role,
+        operation: initiator.operation,
+        walletID: initiator.walletID,
+        bytes,
+        hash
+      };
+      currentMessage = message;
+      $("summary-operation").textContent = message.operation;
+      $("summary-operation").classList.remove("empty");
+      $("summary-wallet").textContent = message.walletID || "n/a";
+      $("summary-wallet").classList.remove("empty");
+      $("summary-hash").textContent = message.hash;
+      $("summary-hash").classList.remove("empty");
+      $("summary-role").textContent = role;
+      statusEl.textContent = "Event inspected";
+      statusEl.className = "status ready";
+      return message;
+    }
+
+    function initiatorMessage(event) {
+      if (event.tx_id || event.tx !== undefined) {
+        const payload = {
+          key_type: event.key_type,
+          wallet_id: event.wallet_id,
+          network_internal_code: event.network_internal_code,
+          tx_id: event.tx_id,
+          tx: normalizeByteJSONValue(event.tx)
+        };
+        return {
+          operation: "sign_tx",
+          walletID: event.wallet_id,
+          initiatorID: event.tx_id,
+          bytes: encoder.encode(JSON.stringify(payload))
+        };
+      }
+      if (event.session_id || event.node_ids) {
+        const payload = {
+          session_id: event.session_id,
+          node_ids: event.node_ids,
+          new_threshold: event.new_threshold,
+          key_type: event.key_type,
+          wallet_id: event.wallet_id
+        };
+        return {
+          operation: "reshare",
+          walletID: event.wallet_id,
+          initiatorID: event.wallet_id,
+          bytes: encoder.encode(JSON.stringify(payload))
+        };
+      }
+      if (event.wallet_id) {
+        return {
+          operation: "keygen",
+          walletID: event.wallet_id,
+          initiatorID: event.wallet_id,
+          bytes: encoder.encode(event.wallet_id)
+        };
+      }
+      throw new Error("Unsupported MPCium event payload");
+    }
+
+    function authorizerBytes(event, initiator) {
+      if (!event.signature) throw new Error("Authorizer signing requires the initiator signature in event.signature");
+      const signatureBytes = Array.isArray(event.signature) ? new Uint8Array(event.signature) : decodeAnyBase64(event.signature);
+      const payload = {
+        initiator_id: initiator.initiatorID,
+        initiator_raw: base64(initiator.bytes),
+        initiator_sig: base64(signatureBytes)
+      };
+      return encoder.encode(JSON.stringify(payload));
+    }
+
+    function normalizeByteJSONValue(value) {
+      if (Array.isArray(value)) return base64(new Uint8Array(value));
+      return value;
+    }
+
+    async function sha256Hex(bytes) {
+      const digest = await crypto.subtle.digest("SHA-256", bytes);
+      return hex(new Uint8Array(digest));
+    }
+
+    function encodeEnvelope(authenticatorData, clientDataJSON, signature) {
+      return concatBytes(
+        new Uint8Array([0xa3, 0x01]),
+        encodeByteString(authenticatorData),
+        new Uint8Array([0x02]),
+        encodeByteString(clientDataJSON),
+        new Uint8Array([0x03]),
+        encodeByteString(signature)
+      );
+    }
+
+    function encodeByteString(bytes) {
+      const length = bytes.length;
+      if (length < 24) return concatBytes(new Uint8Array([0x40 | length]), bytes);
+      if (length < 256) return concatBytes(new Uint8Array([0x58, length]), bytes);
+      if (length < 65536) return concatBytes(new Uint8Array([0x59, length >> 8, length & 0xff]), bytes);
+      return concatBytes(new Uint8Array([0x5a, length >>> 24, (length >>> 16) & 0xff, (length >>> 8) & 0xff, length & 0xff]), bytes);
+    }
+
+    function concatBytes(...parts) {
+      const total = parts.reduce((sum, part) => sum + part.length, 0);
+      const out = new Uint8Array(total);
+      let offset = 0;
+      for (const part of parts) {
+        out.set(part, offset);
+        offset += part.length;
+      }
+      return out;
+    }
+
+    function base64(bytes) {
+      let binary = "";
+      for (const byte of bytes) binary += String.fromCharCode(byte);
+      return btoa(binary);
+    }
+
+    function base64urlDecode(value) {
+      return decodeAnyBase64(value);
+    }
+
+    function decodeAnyBase64(value) {
+      let text = String(value).trim().replace(/-/g, "+").replace(/_/g, "/");
+      while (text.length % 4) text += "=";
+      const binary = atob(text);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      return bytes;
+    }
+
+    function hex(bytes) {
+      return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    }
+
+    function setBusy(busy) {
+      signButton.disabled = busy || !secure || !window.PublicKeyCredential;
+      $("sign-label").textContent = busy ? "Signing" : "Sign";
+    }
+
+    function showError(error) {
+      statusEl.textContent = error.message || String(error);
+      statusEl.className = "status blocked";
+    }
+  </script>
+</body>
+</html>
