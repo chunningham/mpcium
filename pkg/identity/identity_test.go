@@ -196,6 +196,103 @@ func TestVerifyInitiatorMessage_WebAuthnP256(t *testing.T) {
 	}
 }
 
+func TestWebAuthnInitiatorWithEd25519Authorizer(t *testing.T) {
+	initiatorPub, initiatorPriv, _, err := generateTestP256Key()
+	if err != nil {
+		t.Fatalf("Failed to generate P256 initiator key: %v", err)
+	}
+	_, authorizerPriv, authorizerPubHex := generateTestEd25519Key()
+
+	authorizerKeys := map[AuthorizerID]AuthorizerPublicKey{
+		"auth1": {
+			PublicKey: authorizerPubHex,
+			Algorithm: AlgorithmEd25519,
+		},
+	}
+	store := createTestStore(true, authorizerKeys)
+	store.initiatorKey = &InitiatorKey{
+		Algorithm: types.EventInitiatorKeyTypeWebAuthnP256,
+		P256:      initiatorPub,
+		WebAuthn: WebAuthnConfig{
+			CredentialID:            "AQIDBA",
+			RPID:                    "auth.example.com",
+			Origin:                  "https://auth.example.com",
+			RequireUserVerification: true,
+		},
+	}
+	store.authConfig.RequiredAuthorizers = []AuthorizerID{"auth1"}
+
+	raw := []byte("mixed webauthn initiator with ed authorizer")
+	msg := &mockInitiatorMessage{
+		raw:         raw,
+		sig:         createWebAuthnEnvelope(t, initiatorPriv, raw, "auth.example.com", "https://auth.example.com", true),
+		initiatorID: "wallet-123",
+	}
+	authorizerRaw, err := types.ComposeAuthorizerRaw(msg)
+	if err != nil {
+		t.Fatalf("ComposeAuthorizerRaw() error = %v", err)
+	}
+	msg.authorizerSignatures = []types.AuthorizerSignature{
+		{AuthorizerID: "auth1", Signature: ed25519.Sign(authorizerPriv, authorizerRaw)},
+	}
+
+	if err := store.VerifyInitiatorMessage(msg); err != nil {
+		t.Fatalf("VerifyInitiatorMessage() error = %v", err)
+	}
+	if err := store.AuthorizeInitiatorMessage(msg); err != nil {
+		t.Fatalf("AuthorizeInitiatorMessage() error = %v", err)
+	}
+}
+
+func TestEd25519InitiatorWithWebAuthnAuthorizer(t *testing.T) {
+	initiatorPub, initiatorPriv, _ := generateTestEd25519Key()
+	authorizerPub, authorizerPriv, _, err := generateTestP256Key()
+	if err != nil {
+		t.Fatalf("Failed to generate P256 authorizer key: %v", err)
+	}
+
+	authorizerKeys := map[AuthorizerID]AuthorizerPublicKey{
+		"auth1": {
+			PublicKey:               p256UncompressedHex(authorizerPub),
+			Algorithm:               AlgorithmWebAuthnP256,
+			CredentialID:            "AQIDBA",
+			RPID:                    "auth.example.com",
+			Origin:                  "https://auth.example.com",
+			RequireUserVerification: true,
+		},
+	}
+	store := createTestStore(true, authorizerKeys)
+	store.initiatorKey = &InitiatorKey{
+		Algorithm: types.EventInitiatorKeyTypeEd25519,
+		Ed25519:   initiatorPub,
+	}
+	store.authConfig.RequiredAuthorizers = []AuthorizerID{"auth1"}
+
+	raw := []byte("mixed ed initiator with webauthn authorizer")
+	msg := &mockInitiatorMessage{
+		raw:         raw,
+		sig:         ed25519.Sign(initiatorPriv, raw),
+		initiatorID: "wallet-456",
+	}
+	authorizerRaw, err := types.ComposeAuthorizerRaw(msg)
+	if err != nil {
+		t.Fatalf("ComposeAuthorizerRaw() error = %v", err)
+	}
+	msg.authorizerSignatures = []types.AuthorizerSignature{
+		{
+			AuthorizerID: "auth1",
+			Signature:    createWebAuthnEnvelope(t, authorizerPriv, authorizerRaw, "auth.example.com", "https://auth.example.com", true),
+		},
+	}
+
+	if err := store.VerifyInitiatorMessage(msg); err != nil {
+		t.Fatalf("VerifyInitiatorMessage() error = %v", err)
+	}
+	if err := store.AuthorizeInitiatorMessage(msg); err != nil {
+		t.Fatalf("AuthorizeInitiatorMessage() error = %v", err)
+	}
+}
+
 // TestAuthorizeInitiatorMessage_Disabled tests authorization when it's disabled
 func TestAuthorizeInitiatorMessage_Disabled(t *testing.T) {
 	store := createTestStore(false, nil)
