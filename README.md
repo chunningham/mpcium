@@ -131,7 +131,16 @@ The application uses a YAML configuration file (`config.yaml`) with the followin
 
 - `mpc_threshold`: Threshold for multi-party computation
 - `event_initiator_pubkey`: Public key of the event initiator
+- `event_initiator_algorithm`: Event initiator signature algorithm: `ed25519`, `p256`, or `webauthn-p256`
+- `event_initiator_rp_id`: Required for `webauthn-p256`; the permanent WebAuthn relying-party ID for this deployment
+- `event_initiator_origin`: Required for `webauthn-p256`; exact browser origin, with no trailing slash
+- `event_initiator_require_uv`: Required for `webauthn-p256`; requires the WebAuthn user-verification flag
 - `max_concurrent_keygen`: Maximum concurrent key generation operations
+
+For WebAuthn deployments, MPCium does not ship a production `rp.id` default.
+Choose a stable HTTPS parent domain such as `auth.example.com` before
+registering credentials, then keep that value. Credentials registered for
+`localhost` or a different domain cannot be reused in production.
 
 #### chain_code (REQUIRED)
 

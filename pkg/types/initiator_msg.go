@@ -12,8 +12,9 @@ const (
 type EventInitiatorKeyType string
 
 const (
-	EventInitiatorKeyTypeEd25519 EventInitiatorKeyType = "ed25519"
-	EventInitiatorKeyTypeP256    EventInitiatorKeyType = "p256"
+	EventInitiatorKeyTypeEd25519      EventInitiatorKeyType = "ed25519"
+	EventInitiatorKeyTypeP256         EventInitiatorKeyType = "p256"
+	EventInitiatorKeyTypeWebAuthnP256 EventInitiatorKeyType = "webauthn-p256"
 )
 
 // AuthorizerSignature represents a single authorizer signature attached to an initiator message.
@@ -37,6 +38,8 @@ type InitiatorMessage interface {
 type GenerateKeyMessage struct {
 	WalletID             string                `json:"wallet_id"`
 	Signature            []byte                `json:"signature"`
+	AuthenticatorData    []byte                `json:"authenticator_data,omitempty"`
+	ClientDataJSON       []byte                `json:"client_data_json,omitempty"`
 	AuthorizerSignatures []AuthorizerSignature `json:"authorizer_signatures,omitempty"`
 }
 
@@ -47,6 +50,8 @@ type SignTxMessage struct {
 	TxID                 string                `json:"tx_id"`
 	Tx                   []byte                `json:"tx"`
 	Signature            []byte                `json:"signature"`
+	AuthenticatorData    []byte                `json:"authenticator_data,omitempty"`
+	ClientDataJSON       []byte                `json:"client_data_json,omitempty"`
 	DerivationPath       []uint32              `json:"derivation_path"`
 	AuthorizerSignatures []AuthorizerSignature `json:"authorizer_signatures,omitempty"`
 }
@@ -58,6 +63,8 @@ type ResharingMessage struct {
 	KeyType              KeyType               `json:"key_type"`
 	WalletID             string                `json:"wallet_id"`
 	Signature            []byte                `json:"signature,omitempty"`
+	AuthenticatorData    []byte                `json:"authenticator_data,omitempty"`
+	ClientDataJSON       []byte                `json:"client_data_json,omitempty"`
 	AuthorizerSignatures []AuthorizerSignature `json:"authorizer_signatures,omitempty"`
 }
 
@@ -106,6 +113,8 @@ func (m *GenerateKeyMessage) GetAuthorizerSignatures() []AuthorizerSignature {
 func (m *ResharingMessage) Raw() ([]byte, error) {
 	copy := *m           // create a shallow copy
 	copy.Signature = nil // modify only the copy
+	copy.AuthenticatorData = nil
+	copy.ClientDataJSON = nil
 	copy.AuthorizerSignatures = nil
 	return json.Marshal(&copy)
 }

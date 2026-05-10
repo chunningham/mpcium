@@ -128,13 +128,11 @@ func ParseP256PublicKeyFromBytes(keyBytes []byte) (*ecdsa.PublicKey, error) {
 		}
 	}
 
-	// Try to parse as EC public key
-	if key, err := x509.ParsePKIXPublicKey(keyBytes); err == nil {
-		if ecdsaKey, ok := key.(*ecdsa.PublicKey); ok {
-			if ecdsaKey.Curve == elliptic.P256() {
-				return ecdsaKey, nil
-			}
-		}
+	// WebAuthn registration pages commonly export uncompressed P-256 points as
+	// 65 bytes: 0x04 || X || Y.
+	x, y := elliptic.Unmarshal(elliptic.P256(), keyBytes)
+	if x != nil && y != nil {
+		return &ecdsa.PublicKey{Curve: elliptic.P256(), X: x, Y: y}, nil
 	}
 
 	return nil, fmt.Errorf("failed to parse P-256 public key from bytes")
@@ -180,6 +178,6 @@ func MarshalP256PublicKey(publicKey *ecdsa.PublicKey) ([]byte, error) {
 	if err := ValidateP256PublicKey(publicKey); err != nil {
 		return nil, fmt.Errorf("invalid P256 public key: %w", err)
 	}
-	
+
 	return x509.MarshalPKIXPublicKey(publicKey)
 }
