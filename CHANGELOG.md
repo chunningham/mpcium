@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## Unreleased
+
+*  Add `webauthn-p256` event initiator and authorizer verification.
+*  Add CBOR WebAuthn signature envelopes in the existing event `signature` fields; existing `ed25519` and `p256` deployments need no migration.
+*  Add WebAuthn config fields, authorizer registration ingest in `generate-authorizer`, and static registration/signing pages.
+
 ## v0.3.4 (2025-12-09)
 
 *  Disable healthcheck by default [View](https://github.com/fystack/mpcium/commit/fb494f2b7f86616201a8ec01e43b0c57e348d5cb)
@@ -997,5 +1003,4 @@
 *  Add type to sessions [View](https://github.com/fystack/mpcium/commit/d417548f6fba87ae721c5321717b84695e5167cc)
 *  Add comment to add distributed lock [View](https://github.com/fystack/mpcium/commit/8804d17ca6ec3e18a48b6690b19522da9df72bdc)
 *  Add delay temporary solution to fix the issue that sign before all nodes are ready [View](https://github.com/fystack/mpcium/commit/d892a1b90569bfa5027df08db85c1c6997849be4)
-
 

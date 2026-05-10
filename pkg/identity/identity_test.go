@@ -3,13 +3,19 @@ package identity
 import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/asn1"
+	"encoding/base64"
 	"encoding/hex"
+	"math/big"
 	"strings"
 	"testing"
 
 	"github.com/fystack/mpcium/pkg/encryption"
 	"github.com/fystack/mpcium/pkg/types"
+	"github.com/fystack/mpcium/pkg/webauthn"
 )
 
 // Mock InitiatorMessage for testing
@@ -65,6 +71,56 @@ func generateTestP256Key() (*ecdsa.PublicKey, *ecdsa.PrivateKey, string, error) 
 	return &privKey.PublicKey, privKey, keyData.PublicKeyHex, nil
 }
 
+type testECDSASignature struct {
+	R, S *big.Int
+}
+
+func p256UncompressedHex(pub *ecdsa.PublicKey) string {
+	return hex.EncodeToString(elliptic.Marshal(elliptic.P256(), pub.X, pub.Y))
+}
+
+func createWebAuthnEnvelope(t *testing.T, priv *ecdsa.PrivateKey, challenge []byte, rpID, origin string, requireUV bool) []byte {
+	t.Helper()
+
+	rpIDHash := sha256.Sum256([]byte(rpID))
+	authenticatorData := make([]byte, 37)
+	copy(authenticatorData[:32], rpIDHash[:])
+	authenticatorData[32] = 0x01
+	if requireUV {
+		authenticatorData[32] |= 0x04
+	}
+	clientDataJSON := []byte(`{"type":"webauthn.get","challenge":"` +
+		base64.RawURLEncoding.EncodeToString(challenge) +
+		`","origin":"` + origin + `"}`)
+
+	clientDataHash := sha256.Sum256(clientDataJSON)
+	signed := append(append([]byte{}, authenticatorData...), clientDataHash[:]...)
+	digest := sha256.Sum256(signed)
+
+	r, s, err := ecdsa.Sign(rand.Reader, priv, digest[:])
+	if err != nil {
+		t.Fatalf("failed to sign WebAuthn assertion: %v", err)
+	}
+	halfN := new(big.Int).Rsh(new(big.Int).Set(priv.Curve.Params().N), 1)
+	if s.Cmp(halfN) > 0 {
+		s.Sub(priv.Curve.Params().N, s)
+	}
+	signature, err := asn1.Marshal(testECDSASignature{R: r, S: s})
+	if err != nil {
+		t.Fatalf("failed to marshal WebAuthn assertion signature: %v", err)
+	}
+
+	envelope, err := webauthn.EncodeEnvelope(webauthn.SignatureEnvelope{
+		AuthenticatorData: authenticatorData,
+		ClientDataJSON:    clientDataJSON,
+		Signature:         signature,
+	})
+	if err != nil {
+		t.Fatalf("failed to encode WebAuthn envelope: %v", err)
+	}
+	return envelope
+}
+
 func createTestStore(authEnabled bool, authorizerKeys map[AuthorizerID]AuthorizerPublicKey) *fileStore {
 	cachedKeys := make(map[AuthorizerID]any)
 
@@ -84,6 +140,13 @@ func createTestStore(authEnabled bool, authorizerKeys map[AuthorizerID]Authorize
 					panic(err)
 				}
 				cachedKeys[id] = pubKey
+
+			case AlgorithmWebAuthnP256:
+				pubKey, err := encryption.ParseP256PublicKeyFromHex(keyMeta.PublicKey)
+				if err != nil {
+					panic(err)
+				}
+				cachedKeys[id] = pubKey
 			}
 		}
 	}
@@ -95,6 +158,138 @@ func createTestStore(authEnabled bool, authorizerKeys map[AuthorizerID]Authorize
 			AuthorizerPublicKeys: authorizerKeys,
 		},
 		cachedAuthorizerKeys: cachedKeys,
+	}
+}
+
+func TestVerifyInitiatorMessage_WebAuthnP256(t *testing.T) {
+	pub, priv, _, err := generateTestP256Key()
+	if err != nil {
+		t.Fatalf("Failed to generate P256 key: %v", err)
+	}
+	raw := []byte("test message for webauthn initiator")
+	envelope := createWebAuthnEnvelope(t, priv, raw, "auth.example.com", "https://auth.example.com", true)
+	store := &fileStore{
+		initiatorKey: &InitiatorKey{
+			Algorithm: types.EventInitiatorKeyTypeWebAuthnP256,
+			P256:      pub,
+			WebAuthn: WebAuthnConfig{
+				CredentialID:            "AQIDBA",
+				RPID:                    "auth.example.com",
+				Origin:                  "https://auth.example.com",
+				RequireUserVerification: true,
+			},
+		},
+	}
+	msg := &mockInitiatorMessage{
+		raw:         raw,
+		sig:         envelope,
+		initiatorID: "wallet-123",
+	}
+
+	if err := store.VerifyInitiatorMessage(msg); err != nil {
+		t.Fatalf("VerifyInitiatorMessage() with WebAuthn P256 failed: %v", err)
+	}
+
+	msg.sig = createWebAuthnEnvelope(t, priv, []byte("different message"), "auth.example.com", "https://auth.example.com", true)
+	if err := store.VerifyInitiatorMessage(msg); err == nil {
+		t.Fatal("VerifyInitiatorMessage() should fail when WebAuthn challenge does not match raw message")
+	}
+}
+
+func TestWebAuthnInitiatorWithEd25519Authorizer(t *testing.T) {
+	initiatorPub, initiatorPriv, _, err := generateTestP256Key()
+	if err != nil {
+		t.Fatalf("Failed to generate P256 initiator key: %v", err)
+	}
+	_, authorizerPriv, authorizerPubHex := generateTestEd25519Key()
+
+	authorizerKeys := map[AuthorizerID]AuthorizerPublicKey{
+		"auth1": {
+			PublicKey: authorizerPubHex,
+			Algorithm: AlgorithmEd25519,
+		},
+	}
+	store := createTestStore(true, authorizerKeys)
+	store.initiatorKey = &InitiatorKey{
+		Algorithm: types.EventInitiatorKeyTypeWebAuthnP256,
+		P256:      initiatorPub,
+		WebAuthn: WebAuthnConfig{
+			CredentialID:            "AQIDBA",
+			RPID:                    "auth.example.com",
+			Origin:                  "https://auth.example.com",
+			RequireUserVerification: true,
+		},
+	}
+	store.authConfig.RequiredAuthorizers = []AuthorizerID{"auth1"}
+
+	raw := []byte("mixed webauthn initiator with ed authorizer")
+	msg := &mockInitiatorMessage{
+		raw:         raw,
+		sig:         createWebAuthnEnvelope(t, initiatorPriv, raw, "auth.example.com", "https://auth.example.com", true),
+		initiatorID: "wallet-123",
+	}
+	authorizerRaw, err := types.ComposeAuthorizerRaw(msg)
+	if err != nil {
+		t.Fatalf("ComposeAuthorizerRaw() error = %v", err)
+	}
+	msg.authorizerSignatures = []types.AuthorizerSignature{
+		{AuthorizerID: "auth1", Signature: ed25519.Sign(authorizerPriv, authorizerRaw)},
+	}
+
+	if err := store.VerifyInitiatorMessage(msg); err != nil {
+		t.Fatalf("VerifyInitiatorMessage() error = %v", err)
+	}
+	if err := store.AuthorizeInitiatorMessage(msg); err != nil {
+		t.Fatalf("AuthorizeInitiatorMessage() error = %v", err)
+	}
+}
+
+func TestEd25519InitiatorWithWebAuthnAuthorizer(t *testing.T) {
+	initiatorPub, initiatorPriv, _ := generateTestEd25519Key()
+	authorizerPub, authorizerPriv, _, err := generateTestP256Key()
+	if err != nil {
+		t.Fatalf("Failed to generate P256 authorizer key: %v", err)
+	}
+
+	authorizerKeys := map[AuthorizerID]AuthorizerPublicKey{
+		"auth1": {
+			PublicKey:               p256UncompressedHex(authorizerPub),
+			Algorithm:               AlgorithmWebAuthnP256,
+			CredentialID:            "AQIDBA",
+			RPID:                    "auth.example.com",
+			Origin:                  "https://auth.example.com",
+			RequireUserVerification: true,
+		},
+	}
+	store := createTestStore(true, authorizerKeys)
+	store.initiatorKey = &InitiatorKey{
+		Algorithm: types.EventInitiatorKeyTypeEd25519,
+		Ed25519:   initiatorPub,
+	}
+	store.authConfig.RequiredAuthorizers = []AuthorizerID{"auth1"}
+
+	raw := []byte("mixed ed initiator with webauthn authorizer")
+	msg := &mockInitiatorMessage{
+		raw:         raw,
+		sig:         ed25519.Sign(initiatorPriv, raw),
+		initiatorID: "wallet-456",
+	}
+	authorizerRaw, err := types.ComposeAuthorizerRaw(msg)
+	if err != nil {
+		t.Fatalf("ComposeAuthorizerRaw() error = %v", err)
+	}
+	msg.authorizerSignatures = []types.AuthorizerSignature{
+		{
+			AuthorizerID: "auth1",
+			Signature:    createWebAuthnEnvelope(t, authorizerPriv, authorizerRaw, "auth.example.com", "https://auth.example.com", true),
+		},
+	}
+
+	if err := store.VerifyInitiatorMessage(msg); err != nil {
+		t.Fatalf("VerifyInitiatorMessage() error = %v", err)
+	}
+	if err := store.AuthorizeInitiatorMessage(msg); err != nil {
+		t.Fatalf("AuthorizeInitiatorMessage() error = %v", err)
 	}
 }
 
@@ -599,6 +794,111 @@ func TestVerifyAuthorizerSignature_P256(t *testing.T) {
 				if err != nil {
 					t.Errorf("verifyAuthorizerSignature() unexpected error = %v", err)
 				}
+			}
+		})
+	}
+}
+
+func TestVerifyAuthorizerSignature_WebAuthnP256(t *testing.T) {
+	pub, priv, _, err := generateTestP256Key()
+	if err != nil {
+		t.Fatalf("Failed to generate P256 key: %v", err)
+	}
+
+	authorizerKeys := map[AuthorizerID]AuthorizerPublicKey{
+		"auth1": {
+			PublicKey:               p256UncompressedHex(pub),
+			Algorithm:               AlgorithmWebAuthnP256,
+			CredentialID:            "AQIDBA",
+			RPID:                    "auth.example.com",
+			Origin:                  "https://auth.example.com",
+			RequireUserVerification: true,
+		},
+	}
+
+	store := createTestStore(true, authorizerKeys)
+	rawData := []byte("test data for webauthn authorizer")
+	validEnvelope := createWebAuthnEnvelope(t, priv, rawData, "auth.example.com", "https://auth.example.com", true)
+
+	if err := store.verifyAuthorizerSignature(rawData, types.AuthorizerSignature{
+		AuthorizerID: "auth1",
+		Signature:    validEnvelope,
+	}); err != nil {
+		t.Fatalf("verifyAuthorizerSignature() with WebAuthn P256 failed: %v", err)
+	}
+
+	if err := store.verifyAuthorizerSignature([]byte("different data"), types.AuthorizerSignature{
+		AuthorizerID: "auth1",
+		Signature:    validEnvelope,
+	}); err == nil {
+		t.Fatal("verifyAuthorizerSignature() should fail when WebAuthn challenge does not match raw data")
+	}
+}
+
+func TestValidateWebAuthnConfig(t *testing.T) {
+	tests := []struct {
+		name         string
+		credentialID string
+		rpID         string
+		origin       string
+		wantErr      string
+	}{
+		{
+			name:         "valid",
+			credentialID: "AQIDBA",
+			rpID:         "auth.example.com",
+			origin:       "https://auth.example.com",
+		},
+		{
+			name:         "credential ID not base64url",
+			credentialID: "not+url",
+			rpID:         "auth.example.com",
+			origin:       "https://auth.example.com",
+			wantErr:      "base64url",
+		},
+		{
+			name:         "RP ID is URL",
+			credentialID: "AQIDBA",
+			rpID:         "https://auth.example.com",
+			origin:       "https://auth.example.com",
+			wantErr:      "domain name",
+		},
+		{
+			name:         "origin has trailing slash",
+			credentialID: "AQIDBA",
+			rpID:         "auth.example.com",
+			origin:       "https://auth.example.com/",
+			wantErr:      "trailing slash",
+		},
+		{
+			name:         "non-local http origin",
+			credentialID: "AQIDBA",
+			rpID:         "auth.example.com",
+			origin:       "http://auth.example.com",
+			wantErr:      "https",
+		},
+		{
+			name:         "localhost http origin",
+			credentialID: "AQIDBA",
+			rpID:         "localhost",
+			origin:       "http://localhost:8080",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateWebAuthnConfig("test", tt.credentialID, tt.rpID, tt.origin)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("validateWebAuthnConfig() unexpected error = %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("validateWebAuthnConfig() expected error containing %q", tt.wantErr)
+			}
+			if !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("validateWebAuthnConfig() error = %v, want substring %q", err, tt.wantErr)
 			}
 		})
 	}

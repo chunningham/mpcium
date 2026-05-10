@@ -3,11 +3,13 @@ package identity
 import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -23,6 +25,7 @@ import (
 	"github.com/fystack/mpcium/pkg/logger"
 	"github.com/fystack/mpcium/pkg/security"
 	"github.com/fystack/mpcium/pkg/types"
+	"github.com/fystack/mpcium/pkg/webauthn"
 	"github.com/spf13/viper"
 )
 
@@ -60,22 +63,35 @@ type InitiatorKey struct {
 	Algorithm types.EventInitiatorKeyType
 	Ed25519   []byte
 	P256      *ecdsa.PublicKey
+	WebAuthn  WebAuthnConfig
+}
+
+type WebAuthnConfig struct {
+	CredentialID            string
+	RPID                    string
+	Origin                  string
+	RequireUserVerification bool
 }
 
 // SignatureAlgorithm represents supported signature algorithms
 type SignatureAlgorithm string
 
 const (
-	AlgorithmEd25519 SignatureAlgorithm = "ed25519"
-	AlgorithmP256    SignatureAlgorithm = "p256"
+	AlgorithmEd25519      SignatureAlgorithm = "ed25519"
+	AlgorithmP256         SignatureAlgorithm = "p256"
+	AlgorithmWebAuthnP256 SignatureAlgorithm = "webauthn-p256"
 )
 
 type AuthorizerID string
 
 // AuthorizerPublicKey represents a single authorizer with their public key and algorithm
 type AuthorizerPublicKey struct {
-	PublicKey string             `json:"public_key" mapstructure:"public_key"`
-	Algorithm SignatureAlgorithm `json:"algorithm" mapstructure:"algorithm"`
+	PublicKey               string             `json:"public_key" mapstructure:"public_key"`
+	Algorithm               SignatureAlgorithm `json:"algorithm" mapstructure:"algorithm"`
+	CredentialID            string             `json:"credential_id,omitempty" mapstructure:"credential_id"`
+	RPID                    string             `json:"rp_id,omitempty" mapstructure:"rp_id"`
+	Origin                  string             `json:"origin,omitempty" mapstructure:"origin"`
+	RequireUserVerification bool               `json:"require_user_verification,omitempty" mapstructure:"require_user_verification"`
 }
 
 type AuthorizationConfig struct {
@@ -201,18 +217,23 @@ func loadInitiatorKeys() (*InitiatorKey, error) {
 	// Get algorithm configuration with default
 	algorithm := viper.GetString("event_initiator_algorithm")
 	if algorithm == "" {
-		algorithm = string(types.KeyTypeEd25519)
+		algorithm = string(types.EventInitiatorKeyTypeEd25519)
 	}
 
 	// Validate algorithm
 	if !slices.Contains(
-		[]string{string(types.EventInitiatorKeyTypeEd25519), string(types.EventInitiatorKeyTypeP256)},
+		[]string{
+			string(types.EventInitiatorKeyTypeEd25519),
+			string(types.EventInitiatorKeyTypeP256),
+			string(types.EventInitiatorKeyTypeWebAuthnP256),
+		},
 		algorithm,
 	) {
-		return nil, fmt.Errorf("invalid algorithm: %s. Must be %s or %s",
+		return nil, fmt.Errorf("invalid algorithm: %s. Must be %s, %s, or %s",
 			algorithm,
 			types.EventInitiatorKeyTypeEd25519,
 			types.EventInitiatorKeyTypeP256,
+			types.EventInitiatorKeyTypeWebAuthnP256,
 		)
 	}
 
@@ -240,6 +261,18 @@ func loadInitiatorKeys() (*InitiatorKey, error) {
 			P256:      key,
 		}
 		logger.Info("Loaded P-256 initiator public key")
+
+	case string(types.EventInitiatorKeyTypeWebAuthnP256):
+		key, webAuthnConfig, err := loadWebAuthnP256InitiatorKey()
+		if err != nil {
+			return nil, fmt.Errorf("failed to load WebAuthn P-256 initiator key: %w", err)
+		}
+		initiatorKey = &InitiatorKey{
+			Algorithm: types.EventInitiatorKeyTypeWebAuthnP256,
+			P256:      key,
+			WebAuthn:  webAuthnConfig,
+		}
+		logger.Info("Loaded WebAuthn P-256 initiator public key")
 	}
 
 	return initiatorKey, nil
@@ -261,19 +294,29 @@ func (s *fileStore) loadAuthorizationConfig() error {
 		case AlgorithmEd25519:
 			pubKeyBytes, err := encryption.ParseEd25519PublicKeyFromHex(key.PublicKey)
 			if err != nil {
-				logger.Fatal("Invalid authorization config", fmt.Errorf("invalid ed25519 public key for authorizer %s: %w", id, err))
+				return fmt.Errorf("invalid ed25519 public key for authorizer %s: %w", id, err)
 			}
 			s.cachedAuthorizerKeys[id] = ed25519.PublicKey(pubKeyBytes)
 
 		case AlgorithmP256:
 			pubKey, err := encryption.ParseP256PublicKeyFromHex(key.PublicKey)
 			if err != nil {
-				logger.Fatal("Invalid authorization config", fmt.Errorf("invalid P256 public key for authorizer %s: %w", id, err))
+				return fmt.Errorf("invalid P256 public key for authorizer %s: %w", id, err)
+			}
+			s.cachedAuthorizerKeys[id] = pubKey
+
+		case AlgorithmWebAuthnP256:
+			if err := validateAuthorizerWebAuthnConfig(id, key); err != nil {
+				return err
+			}
+			pubKey, err := encryption.ParseP256PublicKeyFromHex(key.PublicKey)
+			if err != nil {
+				return fmt.Errorf("invalid WebAuthn P-256 public key for authorizer %s: %w", id, err)
 			}
 			s.cachedAuthorizerKeys[id] = pubKey
 
 		default:
-			logger.Fatal("Invalid authorization config", fmt.Errorf("unknown algorithm %s for authorizer %s", key.Algorithm, id))
+			return fmt.Errorf("unknown algorithm %s for authorizer %s", key.Algorithm, id)
 		}
 	}
 
@@ -320,6 +363,106 @@ func loadP256InitiatorKey() (*ecdsa.PublicKey, error) {
 		"failed to decode event_initiator_pubkey as hex or base64: %w",
 		err,
 	)
+}
+
+func loadWebAuthnP256InitiatorKey() (*ecdsa.PublicKey, WebAuthnConfig, error) {
+	publicKey, err := loadP256InitiatorKey()
+	if err != nil {
+		return nil, WebAuthnConfig{}, err
+	}
+
+	requiredFields := []string{
+		"event_initiator_credential_id",
+		"event_initiator_rp_id",
+		"event_initiator_origin",
+		"event_initiator_require_uv",
+	}
+	for _, field := range requiredFields {
+		if !viper.IsSet(field) {
+			return nil, WebAuthnConfig{}, fmt.Errorf("%s is required when event_initiator_algorithm is webauthn-p256", field)
+		}
+	}
+
+	config := WebAuthnConfig{
+		CredentialID:            viper.GetString("event_initiator_credential_id"),
+		RPID:                    viper.GetString("event_initiator_rp_id"),
+		Origin:                  viper.GetString("event_initiator_origin"),
+		RequireUserVerification: viper.GetBool("event_initiator_require_uv"),
+	}
+	if err := validateWebAuthnConfig("event initiator", config.CredentialID, config.RPID, config.Origin); err != nil {
+		return nil, WebAuthnConfig{}, err
+	}
+
+	return publicKey, config, nil
+}
+
+func validateAuthorizerWebAuthnConfig(id AuthorizerID, key AuthorizerPublicKey) error {
+	prefix := fmt.Sprintf("authorization.authorizer_public_keys.%s", id)
+	requiredFields := []string{
+		"credential_id",
+		"rp_id",
+		"origin",
+		"require_user_verification",
+	}
+	for _, field := range requiredFields {
+		if !viper.IsSet(prefix + "." + field) {
+			return fmt.Errorf("%s.%s is required when authorizer %s algorithm is webauthn-p256", prefix, field, id)
+		}
+	}
+	return validateWebAuthnConfig(fmt.Sprintf("authorizer %s", id), key.CredentialID, key.RPID, key.Origin)
+}
+
+func validateWebAuthnConfig(label, credentialID, rpID, origin string) error {
+	if _, err := decodeBase64URL(credentialID); err != nil {
+		return fmt.Errorf("%s credential_id must be base64url: %w", label, err)
+	}
+	if strings.TrimSpace(rpID) == "" {
+		return fmt.Errorf("%s rp_id is required", label)
+	}
+	if strings.Contains(rpID, "://") || strings.Contains(rpID, "/") {
+		return fmt.Errorf("%s rp_id must be a domain name, not a URL", label)
+	}
+	if strings.TrimSpace(origin) == "" {
+		return fmt.Errorf("%s origin is required", label)
+	}
+	if strings.HasSuffix(origin, "/") {
+		return fmt.Errorf("%s origin must not include a trailing slash", label)
+	}
+	parsed, err := url.Parse(origin)
+	if err != nil {
+		return fmt.Errorf("%s origin is invalid: %w", label, err)
+	}
+	if parsed.Scheme == "" || parsed.Host == "" {
+		return fmt.Errorf("%s origin must include scheme and host", label)
+	}
+	if parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return fmt.Errorf("%s origin must not include user info, path, query, or fragment", label)
+	}
+	if parsed.Scheme != "https" && !(parsed.Scheme == "http" && isLocalhost(parsed.Hostname())) {
+		return fmt.Errorf("%s origin must use https except for localhost development", label)
+	}
+	return nil
+}
+
+func decodeBase64URL(value string) ([]byte, error) {
+	if value == "" {
+		return nil, fmt.Errorf("value is empty")
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(value)
+	if err != nil {
+		decoded, err = base64.URLEncoding.DecodeString(value)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(decoded) == 0 {
+		return nil, fmt.Errorf("decoded value is empty")
+	}
+	return decoded, nil
+}
+
+func isLocalhost(host string) bool {
+	return host == "localhost" || host == "127.0.0.1" || host == "::1"
 }
 
 // loadPrivateKey loads the private key from file, decrypting if necessary
@@ -572,6 +715,8 @@ func (s *fileStore) VerifyInitiatorMessage(msg types.InitiatorMessage) error {
 		return s.verifyEd25519(msg)
 	case types.EventInitiatorKeyTypeP256:
 		return s.verifyP256(msg)
+	case types.EventInitiatorKeyTypeWebAuthnP256:
+		return s.verifyWebAuthnP256(msg)
 	}
 	return fmt.Errorf("unsupported algorithm: %s", algo)
 }
@@ -637,6 +782,25 @@ func (s *fileStore) verifyAuthorizerSignature(raw []byte, sig types.AuthorizerSi
 			return fmt.Errorf("p256 verification failed for %s: %w", sig.AuthorizerID, err)
 		}
 
+	case AlgorithmWebAuthnP256:
+		pub := authPub.(*ecdsa.PublicKey)
+		envelope, err := webauthn.DecodeEnvelope(sig.Signature)
+		if err != nil {
+			return fmt.Errorf("webauthn-p256 envelope decode failed for %s: %w", sig.AuthorizerID, err)
+		}
+		if err := webauthn.Verify(
+			pub,
+			keyMeta.RPID,
+			keyMeta.Origin,
+			raw,
+			envelope.AuthenticatorData,
+			envelope.ClientDataJSON,
+			envelope.Signature,
+			keyMeta.RequireUserVerification,
+		); err != nil {
+			return fmt.Errorf("webauthn-p256 verification failed for %s: %w", sig.AuthorizerID, err)
+		}
+
 	default:
 		return fmt.Errorf("unsupported algorithm %q for authorizer %s", keyMeta.Algorithm, sig.AuthorizerID)
 	}
@@ -680,6 +844,32 @@ func (s *fileStore) verifyP256(msg types.InitiatorMessage) error {
 	}
 
 	return encryption.VerifyP256Signature(s.initiatorKey.P256, msgBytes, signature)
+}
+
+func (s *fileStore) verifyWebAuthnP256(msg types.InitiatorMessage) error {
+	msgBytes, err := msg.Raw()
+	if err != nil {
+		return fmt.Errorf("failed to get raw message data: %w", err)
+	}
+	if s.initiatorKey.P256 == nil {
+		return fmt.Errorf("initiator public key for webauthn-p256 is not set")
+	}
+
+	envelope, err := webauthn.DecodeEnvelope(msg.Sig())
+	if err != nil {
+		return fmt.Errorf("failed to decode webauthn-p256 initiator signature envelope: %w", err)
+	}
+
+	return webauthn.Verify(
+		s.initiatorKey.P256,
+		s.initiatorKey.WebAuthn.RPID,
+		s.initiatorKey.WebAuthn.Origin,
+		msgBytes,
+		envelope.AuthenticatorData,
+		envelope.ClientDataJSON,
+		envelope.Signature,
+		s.initiatorKey.WebAuthn.RequireUserVerification,
+	)
 }
 
 func partyIDToNodeID(partyID *tss.PartyID) string {

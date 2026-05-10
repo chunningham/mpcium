@@ -171,7 +171,29 @@ func main() {
 						Name:    "algorithm",
 						Aliases: []string{"a"},
 						Value:   "ed25519",
-						Usage:   "Algorithm to use for key generation (ed25519,p256)",
+						Usage:   "Algorithm to use (ed25519,p256,webauthn-p256)",
+					},
+					&cli.StringFlag{
+						Name:  "rp-id",
+						Usage: "WebAuthn relying-party ID for --algorithm webauthn-p256",
+					},
+					&cli.StringFlag{
+						Name:  "origin",
+						Usage: "Expected WebAuthn origin for --algorithm webauthn-p256",
+					},
+					&cli.BoolFlag{
+						Name:  "require-user-verification",
+						Value: true,
+						Usage: "Require WebAuthn user verification for generated config",
+					},
+					&cli.BoolFlag{
+						Name:  "require-attestation",
+						Value: true,
+						Usage: "Verify registration attestation for --algorithm webauthn-p256",
+					},
+					&cli.StringFlag{
+						Name:  "trust-anchor",
+						Usage: "PEM bundle of trusted attestation roots for --require-attestation",
 					},
 				},
 				Action: generateAuthorizerIdentity,

@@ -231,6 +231,16 @@ func TestParseP256PublicKeyFromHexAndBase64(t *testing.T) {
 	if !pubKey.Equal(pubKey3) {
 		t.Error("Public key mismatch with base64 parsing")
 	}
+
+	// Uncompressed WebAuthn point case: 0x04 || X || Y
+	uncompressed := elliptic.Marshal(elliptic.P256(), pubKey.X, pubKey.Y)
+	pubKey4, err := ParseP256PublicKeyFromHex(hex.EncodeToString(uncompressed))
+	if err != nil {
+		t.Fatalf("Failed to parse uncompressed public key point: %v", err)
+	}
+	if !pubKey.Equal(pubKey4) {
+		t.Error("Public key mismatch with uncompressed point parsing")
+	}
 }
 
 func TestValidateP256PublicKey(t *testing.T) {
